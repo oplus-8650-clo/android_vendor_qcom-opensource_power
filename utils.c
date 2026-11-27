@@ -60,6 +60,9 @@ static void *qcopt_handle;
 static int (*perf_lock_acq)(int handle, int duration,
     int list[], int numArgs);
 static int (*perf_lock_rel)(int handle);
+#ifdef ENABLE_INTERACTION_BOOST
+static int (*perf_hint_renew)(int, int, const char *, int, int, int, int *);
+#endif
 static int (*perf_hint)(int, const char *, int, int);
 static int (*perf_get_feedback)(int, const char*);
 static int (*perf_get_feedback_extn)(int, const char*, int, int[]);
@@ -106,6 +109,9 @@ static void __attribute__ ((constructor)) initialize(void)
             ALOGE("Unable to get perf_lock_rel function handle.\n");
         }
 
+#ifdef ENABLE_INTERACTION_BOOST
+        perf_hint_renew = dlsym(qcopt_handle, "perf_hint_renew");
+#endif
         perf_hint = dlsym(qcopt_handle, "perf_hint");
 
         if (!perf_hint) {
@@ -327,6 +333,18 @@ int perf_hint_enable(int hint_id , int duration)
     return lock_handle;
 }
 
+
+#ifdef ENABLE_INTERACTION_BOOST
+int renew_perf_hint(int previous, int hint_id, int duration)
+{
+    // The client constructs an argument range even when the count is zero.
+    int unused = 0;
+    if (!qcopt_handle || !perf_hint_renew)
+        return 0;
+
+    return perf_hint_renew(previous, hint_id, pkg, duration, -1, 0, &unused);
+}
+#endif
 
 void release_request(int lock_handle) {
     if (qcopt_handle && perf_lock_rel)

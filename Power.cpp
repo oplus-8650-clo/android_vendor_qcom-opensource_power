@@ -47,6 +47,9 @@ static const char *pkg = "QTI PowerHAL";
 
 #include "utils.h"
 #include "Power.h"
+#ifdef ENABLE_INTERACTION_BOOST
+#include "hint-data.h"
+#endif
 
 #include "PowerHintSession.h"
 #include <fmq/AidlMessageQueue.h>
@@ -164,14 +167,77 @@ ndk::ScopedAStatus Power::isModeSupported(Mode type, bool* _aidl_return) {
 }
 
 ndk::ScopedAStatus Power::setBoost(Boost type, int32_t durationMs) {
+#ifdef ENABLE_INTERACTION_BOOST
+    if (type != Boost::INTERACTION) {
+        return ndk::ScopedAStatus::ok();
+    }
+
+    std::lock_guard<std::mutex> lock(mInteractionBoostMutex);
+    // Match the perf service's CLOCK_MONOTONIC timers across suspend.
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= mInteractionBoostEnd) {
+        // Timed hints expire in the perf service.
+        mInteractionBoostHandle = 0;
+    }
+
+    if (durationMs < 0) {
+        if (mInteractionBoostHandle > 0) {
+            release_request(mInteractionBoostHandle);
+            mInteractionBoostHandle = 0;
+        }
+        return ndk::ScopedAStatus::ok();
+    }
+
+    // DisplayPolicy sends the estimated fling duration alongside Qualcomm's
+    // scroll hint. Limit the overlap when scrolling stops before that estimate.
+    // AIDL has no caller tag. Leave requests beyond SystemGesturesPointerEventListener's
+    // fling range alone (e.g. the 15 s USB power boost).
+    constexpr int32_t maxFlingDurationMs = 5000;
+    constexpr int32_t interactionWindowMs = 300;
+    if (durationMs > interactionWindowMs && durationMs <= maxFlingDurationMs) {
+        durationMs = interactionWindowMs;
+    }
+
+    // Mirror the 0x1202 timeout in config/pineapple/powerhint.xml for both targets.
+    // Still pass zero through so perf selects the configured timeout.
+    constexpr auto defaultDuration = std::chrono::milliseconds(100);
+    const auto duration = durationMs == 0 ? defaultDuration : std::chrono::milliseconds(durationMs);
+    const int previous = mInteractionBoostHandle;
+    if (previous > 0 && now + duration <= mInteractionBoostEnd) {
+        return ndk::ScopedAStatus::ok();
+    }
+
+    // Qualcomm can reset the timer in place when the duration and resources match.
+    int handle = 0;
+    if (previous > 0 && duration == mInteractionBoostDuration) {
+        handle = renew_perf_hint(previous, INTERACTION_HINT, durationMs);
+    }
+    if (handle <= 0) {
+        handle = perf_hint_enable(INTERACTION_HINT, durationMs);
+    }
+    if (handle > 0) {
+        // Acquire first so a failed extension leaves the previous boost intact.
+        mInteractionBoostHandle = handle;
+        mInteractionBoostDuration = duration;
+        mInteractionBoostEnd = now + duration;
+        if (previous > 0 && previous != handle) {
+            release_request(previous);
+        }
+    }
+#else
     LOG(INFO) << "Power setBoost: " << static_cast<int32_t>(type)
                 << ", duration: " << durationMs;
+#endif
     return ndk::ScopedAStatus::ok();
 }
 
 ndk::ScopedAStatus Power::isBoostSupported(Boost type, bool* _aidl_return) {
+#ifdef ENABLE_INTERACTION_BOOST
+    *_aidl_return = type == Boost::INTERACTION;
+#else
     LOG(INFO) << "Power isBoostSupported: " << static_cast<int32_t>(type);
     *_aidl_return = false;
+#endif
     return ndk::ScopedAStatus::ok();
 }
 
@@ -286,7 +352,11 @@ int64_t bitsForEnum() {
 ndk::ScopedAStatus Power::getSupportInfo(SupportInfo* _aidl_return) {
     static SupportInfo supportInfo = {
                                     .usesSessions = true,
+#ifdef ENABLE_INTERACTION_BOOST
+                                    .boosts = int64_t{1} << static_cast<int32_t>(Boost::INTERACTION),
+#else
                                     .boosts = 0b0,
+#endif
                                     .modes = 0b10001100,
                                     .sessionHints = 0b1100001111,
                                     .sessionModes = 0b0011,

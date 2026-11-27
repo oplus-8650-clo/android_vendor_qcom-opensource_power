@@ -59,6 +59,9 @@ void perform_hint_action(int hint_id, int resource_values[],
 void undo_hint_action(int hint_id);
 void release_request(int lock_handle);
 int interaction_with_handle(int lock_handle, int duration, int num_args, int opt_list[]);
+#ifdef ENABLE_INTERACTION_BOOST
+int renew_perf_hint(int previous, int hint_id, int duration);
+#endif
 int perf_hint_enable(int hint_id, int duration);
 int send_perf_hint(int hint_id, const char* pkg, int duration, int type);
 int send_perf_get_feedback(int hint_id, const char* pkg);
